@@ -803,7 +803,7 @@ fn printExprPretty(expr: *const Expr, writer: anytype, is_top: bool) PrintError!
             // Prime factorization: (factors (2 2) (3 1)) -> 2^2 · 3
             if (op != null and std.mem.eql(u8, op.?, "factors") and lst.items.len > 1) {
                 for (lst.items[1..], 0..) |pair, i| {
-                    if (i > 0) try writer.print(" Â· ", .{}); // ·
+                    if (i > 0) try writer.print(" \xc2\xb7 ", .{}); // ·
                     if (pair.* == .list and pair.list.items.len == 2) {
                         try printExprPretty(pair.list.items[0], writer, false);
                         if (pair.list.items[1].* == .number and pair.list.items[1].number != 1) {
@@ -898,11 +898,11 @@ fn printExprPretty(expr: *const Expr, writer: anytype, is_top: bool) PrintError!
                 return;
             }
 
-            // Power printing: (^ x 0.5) as âx, superscripts for 2/3,
-            // parenthesized bases when the base is compound (avoids xÂ²^0.5)
+            // Power printing: (^ x 0.5) as √x, superscripts for 2/3,
+            // parenthesized bases when the base is compound (avoids x²^0.5)
             if (op != null and std.mem.eql(u8, op.?, "^") and lst.items.len == 3) {
                 if (lst.items[2].* == .number and lst.items[2].number == 0.5) {
-                    try writer.print("â(", .{}); // â
+                    try writer.print("\xe2\x88\x9a(", .{}); // √
                     try printExprPretty(lst.items[1], writer, false);
                     try writer.print(")", .{});
                     return;
@@ -914,10 +914,10 @@ fn printExprPretty(expr: *const Expr, writer: anytype, is_top: bool) PrintError!
                 if (lst.items[2].* == .number) {
                     const exp = lst.items[2].number;
                     if (exp == 2) {
-                        try writer.print("Â²", .{}); // Â²
+                        try writer.print("\xc2\xb2", .{}); // ²
                         return;
                     } else if (exp == 3) {
-                        try writer.print("Â³", .{}); // Â³
+                        try writer.print("\xc2\xb3", .{}); // ³
                         return;
                     }
                 }
@@ -940,7 +940,7 @@ fn printExprPretty(expr: *const Expr, writer: anytype, is_top: bool) PrintError!
             {
                 const op_char = op.?;
                 const op_sym = if (std.mem.eql(u8, op_char, "*"))
-                    "Â·" // Â·
+                    "\xc2\xb7" // ·
                 else if (std.mem.eql(u8, op_char, "/"))
                     "/"
                 else

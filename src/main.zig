@@ -350,6 +350,22 @@ fn mainImpl(init: std.process.Init) !void {
             try bench.run(allocator, io, options);
             return;
         }
+
+        // Shorthand: `lispium file.lspm [args...]` runs the file directly
+        if (std.mem.endsWith(u8, cmd, ".lspm")) {
+            var script_args: std.ArrayList([]const u8) = .empty;
+            defer script_args.deinit(allocator);
+            while (args_it.next()) |a| {
+                try script_args.append(allocator, a);
+            }
+            const ok = try runFile(allocator, io, cmd, script_args.items, stdout, stderr);
+            if (!ok) std.process.exit(1);
+            return;
+        }
+
+        try stderr.print("Unknown command: '{s}'\nRun 'lispium help' for usage.\n", .{cmd});
+        try stderr.flush();
+        std.process.exit(1);
     }
 
     try printUsage(stdout);

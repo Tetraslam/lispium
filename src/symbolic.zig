@@ -420,7 +420,7 @@ fn exprEqualCanonical(a: *const Expr, b: *const Expr) bool {
     if (!std.mem.eql(u8, la[0].symbol, "*") and !std.mem.eql(u8, la[0].symbol, "+")) return false;
 
     // Multiset match of the operands
-    var used = [_]bool{false} ** 16;
+    var used = [_]bool{false} ** 128;
     if (la.len - 1 > used.len) return false;
     for (la[1..]) |ea| {
         var found = false;
@@ -3625,31 +3625,38 @@ fn substituteNumeric(expr: *const Expr, var_name: []const u8, point: f64, alloca
     return null;
 }
 
-/// Numerically probes a limit by evaluating the expression at points
-/// approaching the limit point. Returns the converged value (snapped to
-/// well-known constants) or null if the samples do not converge.
-fn numericLimitProbe(expr: *const Expr, var_name: []const u8, point: f64, allocator: std.mem.Allocator) SimplifyError!?f64 {
+fn probeOneSide(expr: *const Expr, var_name: []const u8, probes: [2]f64, allocator: std.mem.Allocator) SimplifyError!?f64 {
     var samples: [2]f64 = undefined;
-    const probes: [2]f64 = if (std.math.isInf(point))
-        (if (point > 0) [2]f64{ 1e6, 1e9 } else [2]f64{ -1e6, -1e9 })
-    else
-        [2]f64{ point + 1e-6, point + 1e-9 };
-
     for (probes, 0..) |p, i| {
         const v = (try substituteNumeric(expr, var_name, p, allocator)) orelse return null;
         if (!std.math.isFinite(v)) return null;
         samples[i] = v;
     }
-
-    // Require convergence between the two probe scales
     if (@abs(samples[1] - samples[0]) > 1e-3 * (1 + @abs(samples[1]))) return null;
-
     const v = samples[1];
-    // Snap to well-known constants
     if (@abs(v - std.math.e) < 1e-4) return std.math.e;
     if (@abs(v - std.math.pi) < 1e-4) return std.math.pi;
     if (@abs(v - @round(v)) < 1e-6) return @round(v);
     return v;
+}
+
+/// Numerically probes a limit by evaluating the expression at points
+/// approaching the limit point. For finite points, checks both sides and
+/// returns null on a jump discontinuity.
+fn numericLimitProbe(expr: *const Expr, var_name: []const u8, point: f64, allocator: std.mem.Allocator) SimplifyError!?f64 {
+    if (std.math.isInf(point)) {
+        const probes: [2]f64 = if (point > 0) .{ 1e6, 1e9 } else .{ -1e6, -1e9 };
+        return probeOneSide(expr, var_name, probes, allocator);
+    }
+
+    const right = try probeOneSide(expr, var_name, .{ point + 1e-6, point + 1e-9 }, allocator);
+    const left = try probeOneSide(expr, var_name, .{ point - 1e-6, point - 1e-9 }, allocator);
+
+    if (right != null and left != null) {
+        if (@abs(right.? - left.?) > 1e-3 * (1 + @abs(right.?))) return null;
+        return right.?;
+    }
+    return right orelse left;
 }
 
 fn limitInternal(expr: *const Expr, var_name: []const u8, point: f64, allocator: std.mem.Allocator, depth: usize) SimplifyError!*Expr {
