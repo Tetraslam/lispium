@@ -21,8 +21,11 @@ pub const Tokenizer = struct {
             self.position += 1;
             return self.input[start..self.position];
         }
-        // Reader sugar: ' (quote), ` (quasiquote), , (unquote) are their
-        // own tokens so the parser can expand them
+        // Reader sugar: ' (quote), ` (quasiquote), ,@ (unquote-splicing), , (unquote)
+        if (c == ',' and self.position + 1 < self.input.len and self.input[self.position + 1] == '@') {
+            self.position += 2;
+            return self.input[start..self.position];
+        }
         if (c == '\'' or c == '`' or c == ',') {
             self.position += 1;
             return self.input[start..self.position];

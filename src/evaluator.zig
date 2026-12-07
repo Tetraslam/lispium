@@ -131,6 +131,7 @@ const SpecialForm = enum {
     define,
     @"if",
     let,
+    let_star,
     matrix,
     sum,
     letrec,
@@ -156,6 +157,7 @@ const special_forms = std.StaticStringMap(SpecialForm).initComptime(.{
     .{ "define", .define },
     .{ "if", .@"if" },
     .{ "let", .let },
+    .{ "let*", .let_star },
     .{ "matrix", .matrix },
     .{ "sum", .sum },
     .{ "letrec", .letrec },
@@ -274,6 +276,7 @@ fn evalInner(expr: *Expr, env: *Env) Error!*Expr {
                     .define => return try evalDefine(expr, env),
                     .@"if" => return try evalIf(expr, env),
                     .let => return try evalLet(expr, env),
+                    .let_star => return try evalLet(expr, env),
                     // (matrix (row1...) ...) - rows are not evaluated
                     .matrix => return try evalMatrix(expr, env),
                     .sum => return try evalSum(expr, env),
@@ -288,7 +291,7 @@ fn evalInner(expr: *Expr, env: *Env) Error!*Expr {
                     .cond => return try evalCond(expr, env),
                     .@"and" => return try evalAndOr(expr, env, true),
                     .@"or" => return try evalAndOr(expr, env, false),
-                    // (try expr fallback) - recoverable error handling
+                    // (try expr fallback) or (try expr (lambda (err) ...))
                     .@"try" => {
                         if (expr.list.items.len != 3) return Error.InvalidSyntax;
                         const saved_depth = call_stack_len;
@@ -300,7 +303,22 @@ fn evalInner(expr: *Expr, env: *Env) Error!*Expr {
                                 call_stack_truncated = false;
                                 error_pos = null;
                                 _ = takeErrorContextPeek();
-                                return try eval(expr.list.items[2], env);
+                                const handler = try eval(expr.list.items[2], env);
+                                if (handler.* == .lambda and handler.lambda.params.items.len == 1) {
+                                    defer {
+                                        handler.deinit(env.allocator);
+                                        env.allocator.destroy(handler);
+                                    }
+                                    const err_expr = try env.allocator.create(Expr);
+                                    err_expr.* = .{ .string = try env.allocator.dupe(u8, @errorName(err)) };
+                                    defer {
+                                        err_expr.deinit(env.allocator);
+                                        env.allocator.destroy(err_expr);
+                                    }
+                                    var handler_args = [_]*Expr{err_expr};
+                                    return try applyFunction(handler, &handler_args, env);
+                                }
+                                return handler;
                             },
                         };
                         return attempted;
@@ -484,6 +502,24 @@ pub fn applyFunction(func: *Expr, arg_values: []*Expr, env: *Env) Error!*Expr {
         const result = try callLambdaWith(func, arg_values, env, func, .values);
         popCall();
         return result;
+    }
+    // Fast path for builtin symbols: call directly without constructing a
+    // synthetic (func (quote v) ...) AST per element.
+    const sym_name: ?[]const u8 = switch (func.*) {
+        .symbol, .owned_symbol => |s| s,
+        else => null,
+    };
+    if (sym_name) |name| {
+        if (env.getBuiltin(name)) |builtin_fn| {
+            const args_list: std.ArrayList(*Expr) = .{
+                .items = arg_values,
+                .capacity = arg_values.len,
+            };
+            return builtin_fn(args_list, env) catch |err| {
+                setErrorContext(name);
+                return err;
+            };
+        } else |_| {}
     }
     // Symbols (builtin names, function-valued variables) and anything
     // else: build (func (quote v) ...) and evaluate it normally; the
@@ -1048,7 +1084,26 @@ fn evalQuasiquote(expr: *Expr, env: *Env) Error!*Expr {
             new_list.deinit(env.allocator);
         }
         for (expr.list.items) |item| {
-            try new_list.append(env.allocator, try evalQuasiquote(item, env));
+            // (unquote-splicing x) / ,@x splices list elements into the enclosing list
+            if (item.* == .list and item.list.items.len == 2 and
+                item.list.items[0].* == .symbol and
+                std.mem.eql(u8, item.list.items[0].symbol, "unquote-splicing"))
+            {
+                const spliced = try eval(item.list.items[1], env);
+                defer {
+                    spliced.deinit(env.allocator);
+                    env.allocator.destroy(spliced);
+                }
+                if (spliced.* != .list) return Error.InvalidArgument;
+                const start_idx: usize = if (spliced.list.items.len > 0 and
+                    spliced.list.items[0].* == .symbol and
+                    std.mem.eql(u8, spliced.list.items[0].symbol, "list")) 1 else 0;
+                for (spliced.list.items[start_idx..]) |elem| {
+                    try new_list.append(env.allocator, try symbolic.copyExpr(elem, env.allocator));
+                }
+            } else {
+                try new_list.append(env.allocator, try evalQuasiquote(item, env));
+            }
         }
         const result = try env.allocator.create(Expr);
         result.* = .{ .list = new_list };
@@ -1208,18 +1263,7 @@ fn evalIf(expr: *Expr, env: *Env) Error!*Expr {
         }
     }
 
-    // Truthy: anything that's not 0 or empty list
-    const is_truthy = switch (cond.*) {
-        .number => |n| n != 0,
-        .big => true, // normalized bigs are never zero
-        .dict => |d| d.map.count() > 0,
-        .symbol, .owned_symbol => true,
-        .string => |s| s.len > 0,
-        .list => |lst| lst.items.len > 0,
-        .lambda => true,
-    };
-
-    if (is_truthy) {
+    if (isTruthy(cond)) {
         return try eval(expr.list.items[2], env);
     } else if (expr.list.items.len == 4) {
         return try eval(expr.list.items[3], env);
@@ -1231,19 +1275,19 @@ fn evalIf(expr: *Expr, env: *Env) Error!*Expr {
     }
 }
 
-/// Evaluates (let ((var val) ...) body)
+/// Evaluates (let ((var val) ...) body...) or (let* ((var val) ...) body...)
 fn evalLet(expr: *Expr, env: *Env) Error!*Expr {
-    // (let ((x 1) (y 2)) body) - 3 elements
-    if (expr.list.items.len != 3) return Error.InvalidSyntax;
+    if (expr.list.items.len < 3) return Error.InvalidSyntax;
 
     const bindings = expr.list.items[1];
-    const body = expr.list.items[2];
-
     if (bindings.* != .list) return Error.InvalidSyntax;
 
-    // Save old values and set new ones
+    // Save old values and set new ones; defer guarantees restoration on any error
     var old_values: std.ArrayList(SavedBinding) = .empty;
-    defer old_values.deinit(env.allocator);
+    defer {
+        restoreBindings(&old_values, env);
+        old_values.deinit(env.allocator);
+    }
 
     // Evaluate and bind all variables
     for (bindings.list.items) |binding| {
@@ -1260,62 +1304,30 @@ fn evalLet(expr: *Expr, env: *Env) Error!*Expr {
         try env.put(var_name, var_val);
     }
 
-    // Evaluate body
-    const result = eval(body, env) catch |err| {
-        // Restore old values on error
-        for (old_values.items) |item| {
-            if (item.value) |old| {
-                const current = (env.replace(item.name, old) catch null) orelse null;
-                if (current) |c| {
-                    c.deinit(env.allocator);
-                    env.allocator.destroy(c);
-                }
-            } else {
-                // Remove the binding
-                if (env.get(item.name)) |current| {
-                    current.deinit(env.allocator);
-                    env.allocator.destroy(current);
-                } else |_| {}
-                _ = env.remove(item.name);
-            }
-        }
-        return err;
-    };
-
-    // Restore old values (let has lexical scope)
-    for (old_values.items) |item| {
-        if (item.value) |old| {
-            const current = try env.replace(item.name, old);
-            if (current) |c| {
-                c.deinit(env.allocator);
-                env.allocator.destroy(c);
-            }
-        } else {
-            // Remove the binding
-            if (env.get(item.name)) |current| {
-                current.deinit(env.allocator);
-                env.allocator.destroy(current);
-            } else |_| {}
-            _ = env.remove(item.name);
-        }
+    // Evaluate body expressions (implicit begin when > 1 body expression)
+    var result = try eval(expr.list.items[2], env);
+    for (expr.list.items[3..]) |body_expr| {
+        result.deinit(env.allocator);
+        env.allocator.destroy(result);
+        result = try eval(body_expr, env);
     }
-
     return result;
 }
 
-/// Evaluates (letrec ((var val) ...) body) - allows recursive bindings
+/// Evaluates (letrec ((var val) ...) body...) - allows recursive bindings
 fn evalLetrec(expr: *Expr, env: *Env) Error!*Expr {
     // (letrec ((fact (lambda (n) (if (= n 0) 1 (* n (fact (- n 1))))))) (fact 5))
-    if (expr.list.items.len != 3) return Error.InvalidSyntax;
+    if (expr.list.items.len < 3) return Error.InvalidSyntax;
 
     const bindings = expr.list.items[1];
-    const body = expr.list.items[2];
-
     if (bindings.* != .list) return Error.InvalidSyntax;
 
-    // Save old values
+    // Save old values; defer guarantees restoration on any error
     var old_values: std.ArrayList(SavedBinding) = .empty;
-    defer old_values.deinit(env.allocator);
+    defer {
+        restoreBindings(&old_values, env);
+        old_values.deinit(env.allocator);
+    }
 
     // First pass: bind all names to placeholders (allows mutual recursion)
     for (bindings.list.items) |binding| {
@@ -1347,46 +1359,13 @@ fn evalLetrec(expr: *Expr, env: *Env) Error!*Expr {
         }
     }
 
-    // Evaluate body
-    const result = eval(body, env) catch |err| {
-        // Restore old values on error
-        for (old_values.items) |item| {
-            if (item.value) |old| {
-                const current = (env.replace(item.name, old) catch null) orelse null;
-                if (current) |c| {
-                    c.deinit(env.allocator);
-                    env.allocator.destroy(c);
-                }
-            } else {
-                // Remove the binding
-                if (env.get(item.name)) |current| {
-                    current.deinit(env.allocator);
-                    env.allocator.destroy(current);
-                } else |_| {}
-                _ = env.remove(item.name);
-            }
-        }
-        return err;
-    };
-
-    // Restore old values (letrec has lexical scope)
-    for (old_values.items) |item| {
-        if (item.value) |old| {
-            const current = try env.replace(item.name, old);
-            if (current) |c| {
-                c.deinit(env.allocator);
-                env.allocator.destroy(c);
-            }
-        } else {
-            // Remove the binding
-            if (env.get(item.name)) |current| {
-                current.deinit(env.allocator);
-                env.allocator.destroy(current);
-            } else |_| {}
-            _ = env.remove(item.name);
-        }
+    // Evaluate body expressions (implicit begin when > 1 body expression)
+    var result = try eval(expr.list.items[2], env);
+    for (expr.list.items[3..]) |body_expr| {
+        result.deinit(env.allocator);
+        env.allocator.destroy(result);
+        result = try eval(body_expr, env);
     }
-
     return result;
 }
 

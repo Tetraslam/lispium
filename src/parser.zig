@@ -208,12 +208,14 @@ pub const Parser = struct {
             errdefer self.allocator.destroy(result);
             result.* = .{ .string = try buf.toOwnedSlice(self.allocator) };
             return result;
-        } else if (std.mem.eql(u8, token, "'") or std.mem.eql(u8, token, "`") or std.mem.eql(u8, token, ",")) {
-            // Reader sugar: 'x => (quote x), `x => (quasiquote x), ,x => (unquote x)
+        } else if (std.mem.eql(u8, token, "'") or std.mem.eql(u8, token, "`") or std.mem.eql(u8, token, ",") or std.mem.eql(u8, token, ",@")) {
+            // Reader sugar: 'x => (quote x), `x => (quasiquote x), ,x => (unquote x), ,@x => (unquote-splicing x)
             const form = if (std.mem.eql(u8, token, "'"))
                 "quote"
             else if (std.mem.eql(u8, token, "`"))
                 "quasiquote"
+            else if (std.mem.eql(u8, token, ",@"))
+                "unquote-splicing"
             else
                 "unquote";
             const inner = try self.parseExprDepth(depth + 1);

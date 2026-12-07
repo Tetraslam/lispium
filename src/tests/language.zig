@@ -239,4 +239,16 @@ test "multi-expression bodies" {
     var env = try h.setupEnv(allocator);
     defer env.deinit();
     try expectEval(allocator, &env, "((lambda (x) (+ x 1) (* x 10)) 5)", "50");
+    try expectEval(allocator, &env, "(let ((x 2)) (+ x 1) (* x 5))", "10");
+    try expectEval(allocator, &env, "(let* ((x 2) (y (+ x 3))) (+ x 1) (* y 4))", "20");
+    try expectEval(allocator, &env, "(letrec ((f (lambda (n) (if (= n 0) 1 (* n (f (- n 1))))))) (f 3) (f 5))", "120");
+}
+
+test "unquote-splicing and try error handler" {
+    const allocator = testing.allocator;
+    var env = try h.setupEnv(allocator);
+    defer env.deinit();
+    try expectEval(allocator, &env, "(let ((xs (list 2 3))) `(1 ,@xs 4))", "(1 2 3 4)");
+    try expectEval(allocator, &env, "(try (/ 1 0) (lambda (err) (concat \"caught:\" err)))", "\"caught:InvalidArgument\"");
+    try expectEval(allocator, &env, "(try (/ 1 0) 42)", "42");
 }
