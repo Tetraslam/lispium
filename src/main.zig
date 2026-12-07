@@ -95,9 +95,18 @@ fn mainImpl(init: std.process.Init) !void {
             var timed = false;
             var profile = false;
             var interactive = false;
+            var after_dashdash = false;
             var script_args: std.ArrayList([]const u8) = .empty;
             defer script_args.deinit(allocator);
             while (args_it.next()) |a| {
+                if (after_dashdash) {
+                    try script_args.append(allocator, a);
+                    continue;
+                }
+                if (std.mem.eql(u8, a, "--")) {
+                    after_dashdash = true;
+                    continue;
+                }
                 // --interactive reads naturally after the file too
                 if (std.mem.eql(u8, a, "--interactive") or std.mem.eql(u8, a, "-i")) {
                     interactive = true;
@@ -193,9 +202,16 @@ fn mainImpl(init: std.process.Init) !void {
                 for (owned_paths.items) |p| allocator.free(p);
                 owned_paths.deinit(allocator);
             }
+            var filter: ?[]const u8 = null;
             var explicit: std.ArrayList([]const u8) = .empty;
             defer explicit.deinit(allocator);
-            while (args_it.next()) |a| try explicit.append(allocator, a);
+            while (args_it.next()) |a| {
+                if (std.mem.eql(u8, a, "--filter")) {
+                    filter = args_it.next();
+                } else {
+                    try explicit.append(allocator, a);
+                }
+            }
             if (explicit.items.len == 0) try explicit.append(allocator, ".");
             for (explicit.items) |path| {
                 if (try collectTestFiles(allocator, io, path, &owned_paths, &files, stderr)) continue;
@@ -205,17 +221,26 @@ fn mainImpl(init: std.process.Init) !void {
                 try stderr.print("No *_test.lspm files found\n", .{});
                 std.process.exit(1);
             }
+            var ran: usize = 0;
             var failed: usize = 0;
+            const total_start = std.Io.Timestamp.now(io, .awake).nanoseconds;
             for (files.items) |path| {
+                if (filter) |f| {
+                    if (std.mem.indexOf(u8, path, f) == null) continue;
+                }
+                ran += 1;
+                const t0 = std.Io.Timestamp.now(io, .awake).nanoseconds;
                 const ok = try runFileImpl(allocator, io, path, &.{}, stdout, stderr, true, false);
+                const ms = @as(f64, @floatFromInt(std.Io.Timestamp.now(io, .awake).nanoseconds - t0)) / 1_000_000.0;
                 if (ok) {
-                    try stdout.print("ok   {s}\n", .{path});
+                    try stdout.print("ok   {s} ({d:.1} ms)\n", .{ path, ms });
                 } else {
-                    try stdout.print("FAIL {s}\n", .{path});
+                    try stdout.print("FAIL {s} ({d:.1} ms)\n", .{ path, ms });
                     failed += 1;
                 }
             }
-            try stdout.print("\n{d} file(s), {d} failed\n", .{ files.items.len, failed });
+            const total_ms = @as(f64, @floatFromInt(std.Io.Timestamp.now(io, .awake).nanoseconds - total_start)) / 1_000_000.0;
+            try stdout.print("\n{d} file(s), {d} failed ({d:.1} ms)\n", .{ ran, failed, total_ms });
             if (failed > 0) std.process.exit(1);
             return;
         } else if (std.mem.eql(u8, cmd, "fmt")) {
