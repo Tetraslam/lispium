@@ -290,6 +290,46 @@ fn simplifyInternal(expr: *const Expr, allocator: std.mem.Allocator, depth: usiz
                 return try simplifyExp(&simplified_args, allocator, depth);
             } else if (std.mem.eql(u8, op.symbol, "ln") or std.mem.eql(u8, op.symbol, "log")) {
                 return try simplifyLn(&simplified_args, allocator, depth);
+            } else if (simplified_args.items.len == 1) {
+                const arg0 = simplified_args.items[0];
+                if (std.mem.eql(u8, op.symbol, "sinh") and arg0.* == .number and arg0.number == 0) {
+                    arg0.deinit(allocator);
+                    allocator.destroy(arg0);
+                    simplified_args.deinit(allocator);
+                    return try makeNumber(allocator, 0);
+                } else if (std.mem.eql(u8, op.symbol, "cosh") and arg0.* == .number and arg0.number == 0) {
+                    arg0.deinit(allocator);
+                    allocator.destroy(arg0);
+                    simplified_args.deinit(allocator);
+                    return try makeNumber(allocator, 1);
+                } else if (std.mem.eql(u8, op.symbol, "tanh") and arg0.* == .number and arg0.number == 0) {
+                    arg0.deinit(allocator);
+                    allocator.destroy(arg0);
+                    simplified_args.deinit(allocator);
+                    return try makeNumber(allocator, 0);
+                } else if (std.mem.eql(u8, op.symbol, "abs")) {
+                    if (arg0.* == .number) {
+                        const v = @abs(arg0.number);
+                        arg0.deinit(allocator);
+                        allocator.destroy(arg0);
+                        simplified_args.deinit(allocator);
+                        return try makeNumber(allocator, v);
+                    } else if (arg0.* == .list and arg0.list.items.len == 2 and
+                        arg0.list.items[0].* == .symbol and std.mem.eql(u8, arg0.list.items[0].symbol, "abs"))
+                    {
+                        // abs(abs(x)) -> abs(x)
+                        simplified_args.deinit(allocator);
+                        return arg0;
+                    }
+                } else if (std.mem.eql(u8, op.symbol, "sqrt") and arg0.* == .number and arg0.number >= 0) {
+                    const r = @sqrt(arg0.number);
+                    if (r == @floor(r)) {
+                        arg0.deinit(allocator);
+                        allocator.destroy(arg0);
+                        simplified_args.deinit(allocator);
+                        return try makeNumber(allocator, r);
+                    }
+                }
             }
 
             // No simplification rule - return a new list with the operator and simplified args
@@ -587,44 +627,64 @@ fn simplifyAddition(args: *std.ArrayList(*Expr), allocator: std.mem.Allocator) S
 }
 
 /// Takes ownership of args and returns the simplified result.
-/// Splices the operands of nested same-op lists into `args` in place:
+/// Splices the operands of nested same-op lists into `args` in linear time:
 /// (* a (* b c)) becomes (* a b c). The nested shells are freed; their
-/// children move into args. Runs to a fixed point (already-simplified
-/// children can still be nested one level deep).
+/// children move into args.
 fn flattenNested(args: *std.ArrayList(*Expr), op: []const u8, allocator: std.mem.Allocator) SimplifyError!void {
-    var i: usize = 0;
-    while (i < args.items.len) {
-        const arg = args.items[i];
+    // Fast check: avoid allocating if nothing is nested
+    var has_nested = false;
+    for (args.items) |arg| {
+        if (arg.* == .list and arg.list.items.len > 1 and
+            arg.list.items[0].* == .symbol and std.mem.eql(u8, arg.list.items[0].symbol, op))
+        {
+            has_nested = true;
+            break;
+        }
+    }
+    if (!has_nested) return;
+
+    var out: std.ArrayList(*Expr) = .empty;
+    errdefer {
+        for (out.items) |item| {
+            item.deinit(allocator);
+            allocator.destroy(item);
+        }
+        out.deinit(allocator);
+    }
+    try out.ensureTotalCapacity(allocator, args.items.len * 2);
+
+    // Iterative stack-based flattening (preserves left-to-right order)
+    var stack: std.ArrayList(*Expr) = .empty;
+    defer stack.deinit(allocator);
+    try stack.ensureTotalCapacity(allocator, args.items.len);
+    var idx = args.items.len;
+    while (idx > 0) {
+        idx -= 1;
+        stack.appendAssumeCapacity(args.items[idx]);
+    }
+    args.clearRetainingCapacity();
+
+    while (stack.pop()) |arg| {
         const is_nested = arg.* == .list and arg.list.items.len > 1 and
             arg.list.items[0].* == .symbol and std.mem.eql(u8, arg.list.items[0].symbol, op);
         if (!is_nested) {
-            i += 1;
+            try out.append(allocator, arg);
             continue;
         }
-        // Move the children out, then free the shell (head + list storage)
         const inner = arg.list.items;
-        _ = args.orderedRemove(i);
-        for (inner[1..], 0..) |child, k| {
-            args.insert(allocator, i + k, child) catch |err| {
-                // Roll the children into a leaked-safe state: free them
-                // and the shell, then propagate
-                for (inner[1 + k ..]) |c| {
-                    c.deinit(allocator);
-                    allocator.destroy(c);
-                }
-                inner[0].deinit(allocator);
-                allocator.destroy(inner[0]);
-                arg.list.deinit(allocator);
-                allocator.destroy(arg);
-                return err;
-            };
+        var k = inner.len;
+        while (k > 1) {
+            k -= 1;
+            try stack.append(allocator, inner[k]);
         }
         inner[0].deinit(allocator);
         allocator.destroy(inner[0]);
         arg.list.deinit(allocator);
         allocator.destroy(arg);
-        // Don't advance: the spliced items may be nested themselves
     }
+
+    args.deinit(allocator);
+    args.* = out;
 }
 
 fn simplifyMultiplication(args: *std.ArrayList(*Expr), allocator: std.mem.Allocator) SimplifyError!*Expr {
@@ -2291,6 +2351,8 @@ fn evalNumeric(expr: *const Expr, allocator: std.mem.Allocator) SimplifyError!*E
                     if (eval_args.items.len == 2) {
                         result_val = std.math.pow(f64, arg0, eval_args.items[1].number);
                     }
+                } else if (std.mem.eql(u8, op.symbol, "abs") and eval_args.items.len == 1) {
+                    result_val = @abs(arg0);
                 }
 
                 if (result_val) |val| {
@@ -3597,9 +3659,27 @@ pub fn partialFractions(expr: *const Expr, var_name: []const u8, allocator: std.
 }
 
 /// Computes the limit of an expression as a variable approaches a value.
+pub const LimitDir = enum { both, left, right };
+
 /// Returns a NEW expression that the caller owns.
 /// Handles direct substitution, L'Hôpital's rule, and special limits.
 pub fn limit(expr: *const Expr, var_name: []const u8, point: f64, allocator: std.mem.Allocator) SimplifyError!*Expr {
+    return limitInternal(expr, var_name, point, allocator, 0);
+}
+
+/// Directional limit (from the left or right) at a finite point.
+pub fn limitDirectional(expr: *const Expr, var_name: []const u8, point: f64, dir: LimitDir, allocator: std.mem.Allocator) SimplifyError!*Expr {
+    if (dir == .both or std.math.isInf(point)) {
+        return limitInternal(expr, var_name, point, allocator, 0);
+    }
+    const probes: [2]f64 = switch (dir) {
+        .right => .{ point + 1e-6, point + 1e-9 },
+        .left => .{ point - 1e-6, point - 1e-9 },
+        .both => unreachable,
+    };
+    if (try probeOneSide(expr, var_name, probes, allocator)) |v| {
+        return try makeNumber(allocator, v);
+    }
     return limitInternal(expr, var_name, point, allocator, 0);
 }
 
