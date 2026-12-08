@@ -37,6 +37,11 @@ sed -i.bak "s/\"version\": \".*\"/\"version\": \"$NEW_VERSION\"/" "$ROOT_DIR/edi
 rm -f "$ROOT_DIR/editor/vscode/package.json.bak"
 echo "  ✓ editor/vscode/package.json"
 
+# 4. Update python/src/lispium/__init__.py
+sed -i.bak "s/^__version__ = \".*\"/__version__ = \"$NEW_VERSION\"/" "$ROOT_DIR/python/src/lispium/__init__.py"
+rm -f "$ROOT_DIR/python/src/lispium/__init__.py.bak"
+echo "  ✓ python/src/lispium/__init__.py"
+
 echo ""
 echo "Version bumped to $NEW_VERSION"
 echo ""

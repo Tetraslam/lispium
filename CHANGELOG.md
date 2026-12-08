@@ -1,37 +1,27 @@
 # Changelog
 
-## [0.16.0] - 2026-07-14
-
-The batteries release. Design rule, now written down: Lispium computes
-over values and emits documents; it never hosts processes.
+## [0.17.0] - 2026-07-15
 
 ### Added
-- **The prelude**: a standard library written in Lispium itself, embedded
-  in the binary and loaded into every environment (first/second/third,
-  take/drop/zip/flatten, member?/any?/all?, sum-list, max-by/min-by,
-  join/repeat-str, compose/inc/dec). Every name is shadowable.
-- **Dictionaries**: a real hashmap value type. Insertion-ordered, string
-  keys (symbols and integers stringify), immutable (dict-set returns a
-  new dict), order-insensitive `=`, `{k: v}` pretty-printing. dict,
-  dict-get (with default), dict-has?, dict-set, dict-remove, dict-keys,
-  dict-values, dict-size, dict-merge, dict?.
-- **JSON and CSV**: json-parse / json-emit (objects <-> dicts, arrays <->
-  lists, true/false <-> 1/0, null <-> 'null) and csv-parse / csv-emit
-  (quoted cells, numeric auto-conversion).
-- **Files and strings**: read-file / write-file; read-line (raw input
-  line); string->symbol / symbol->string, index-of, contains?, replace,
-  upcase, downcase, trim, char->code / code->char.
-- **Comparisons**: >= <= != as real chained builtins that stay inert on
-  symbolic arguments (no more "unknown operator is truthy").
-- **Time as a value**: (now) Unix seconds, (date-parts ts) dict,
-  (date-format ts), all UTC.
-- **Inspectable errors**: (error ...) and failed asserts record their
-  message instead of printing it; (error-message) reads it inside a try
-  fallback, and the CLI prints it only when nothing catches the error.
-- **Capability ports**: (http-get url) -> {status body} and (exec cmd) ->
-  {status stdout stderr}, explicitly enabled by the CLI and politely
-  absent in WASM, tests, and the LSP. One-liner that now works:
-  (dict-get (json-parse (dict-get (http-get "https://...") "body")) "key")
+- **Language**: `let*` sequential bindings, implicit `begin` in `let`/`letrec`, `,@` unquote-splicing in quasiquote, and `(try expr (lambda (err) ...))` error handlers.
+- **CAS**: `unassume`/`forget` to remove assumptions, directional limits `(limit expr var point 'left|'right)`, `abs` in numeric evaluation, simplification rules for `sinh`/`cosh`/`tanh`/`sqrt`/`abs`.
+- **REPL & Line Editor**: Tab completion over builtins and user variables, `Ctrl+R` reverse history search, `Alt+B`/`Alt+F` and `Ctrl+Left`/`Ctrl+Right` word movement, UTF-8-aware cursor/backspace/delete, and `:help`/`:vars`/`:reset`/`:raw`/`:pretty`/`:history`/`:quit` commands.
+- **CLI & Docsite**: `lispium file.lspm [args...]` shorthand, `--` separator in `lispium run`, `--filter` and timing in `lispium test`, and interactive category filters in `docs/index.html`.
+- **Prelude & Native List Ops**: Native O(n) `last`, `take`, `drop`, `zip`, `repeat` builtins; added `flat-map`, `take-while`, `drop-while`, `unique`, `enumerate`, `partial`, `flip` to the prelude.
+- **WASM & Jupyter**: Exported `lispium_free` and `lispium_format` in WASM; added rich SVG `display_data`, `do_complete`, and `do_inspect` in the Jupyter kernel.
+
+### Fixed
+- REPL pretty-printer UTF-8 mojibake (`·`, `√(`, `²`, `³`).
+- WASM input buffer leak (`lispium_free`), escape-aware comment stripping, and error message/call stack reporting.
+- LSP string/comment-aware diagnostics and rename, JSON escaping in definition/documentSymbol, file-defined symbol completion, and `activeParameter` in `signatureHelp`.
+- Jupyter kernel hang on unbalanced parens and `os.chmod` on read-only installs in the Python CLI wrapper.
+- Non-zero exit code on unknown CLI subcommands.
+- `exprEqualCanonical` operand limit raised from 16 to 128, and two-sided `numericLimitProbe` for finite limits.
+
+### Performance
+- Direct builtin fast path in `applyFunction` (~20% faster `map-filter-reduce`).
+- Linear-time `flattenNested` in symbolic simplification.
+- Native O(n) list slicing/zipping/repeating replacing O(n²) recursive `car`/`cdr` prelude helpers.
 
 ## [0.16.0] - 2026-07-14
 
