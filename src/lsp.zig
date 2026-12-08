@@ -270,10 +270,12 @@ const Server = struct {
         defer defs.deinit(self.allocator);
         for (defs.items) |entry| {
             if (std.mem.eql(u8, entry.name, word)) {
-                var buf: [512]u8 = undefined;
+                var uri_buf: [512]u8 = undefined;
+                const escaped_uri = escapeJson(uri.string, &uri_buf);
+                var buf: [1024]u8 = undefined;
                 const loc = std.fmt.bufPrint(&buf,
                     \\{{"uri": "{s}", "range": {{"start": {{"line": {d}, "character": {d}}}, "end": {{"line": {d}, "character": {d}}}}}}}
-                , .{ uri.string, entry.def.line, entry.def.character, entry.def.line, entry.def.character + entry.def.name_len }) catch return try self.makeResponse(id, "null");
+                , .{ escaped_uri, entry.def.line, entry.def.character, entry.def.line, entry.def.character + entry.def.name_len }) catch return try self.makeResponse(id, "null");
                 return try self.makeResponse(id, loc);
             }
         }
@@ -290,16 +292,20 @@ const Server = struct {
         var defs = try findDefinitions(doc.content, self.allocator);
         defer defs.deinit(self.allocator);
 
+        var uri_buf: [512]u8 = undefined;
+        const escaped_uri = escapeJson(uri.string, &uri_buf);
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(self.allocator);
         try buf.appendSlice(self.allocator, "[");
         for (defs.items, 0..) |entry, i| {
             if (i > 0) try buf.appendSlice(self.allocator, ",");
-            var item_buf: [512]u8 = undefined;
+            var name_buf: [256]u8 = undefined;
+            const escaped_name = escapeJson(entry.name, &name_buf);
+            var item_buf: [1024]u8 = undefined;
             // kind 12 = Function
             const item = std.fmt.bufPrint(&item_buf,
                 \\{{"name": "{s}", "kind": 12, "location": {{"uri": "{s}", "range": {{"start": {{"line": {d}, "character": {d}}}, "end": {{"line": {d}, "character": {d}}}}}}}}}
-            , .{ entry.name, uri.string, entry.def.line, entry.def.character, entry.def.line, entry.def.character + entry.def.name_len }) catch continue;
+            , .{ escaped_name, escaped_uri, entry.def.line, entry.def.character, entry.def.line, entry.def.character + entry.def.name_len }) catch continue;
             try buf.appendSlice(self.allocator, item);
         }
         try buf.appendSlice(self.allocator, "]");
@@ -330,22 +336,50 @@ const Server = struct {
         var ln: usize = 0;
         var lines_it = std.mem.splitScalar(u8, doc.content, '\n');
         while (lines_it.next()) |line| : (ln += 1) {
-            var search: usize = 0;
-            while (std.mem.indexOfPos(u8, line, search, word)) |at| {
-                search = at + word.len;
-                // Whole-word match only
-                const before_ok = at == 0 or !isWordChar(line[at - 1]);
-                const after_ok = at + word.len >= line.len or !isWordChar(line[at + word.len]);
-                if (!before_ok or !after_ok) continue;
-                if (!first) try edits.appendSlice(self.allocator, ",");
-                first = false;
-                var buf: [512]u8 = undefined;
-                var esc_buf: [256]u8 = undefined;
-                const escaped_new = escapeJson(new_name, &esc_buf);
-                const item = std.fmt.bufPrint(&buf,
-                    \\{{"range": {{"start": {{"line": {d}, "character": {d}}}, "end": {{"line": {d}, "character": {d}}}}}, "newText": "{s}"}}
-                , .{ ln, at, ln, at + word.len, escaped_new }) catch continue;
-                try edits.appendSlice(self.allocator, item);
+            // Compute code-only prefix (stop at ; outside strings) and skip string ranges
+            var in_str = false;
+            var escaped = false;
+            var idx: usize = 0;
+            while (idx < line.len) {
+                const c = line[idx];
+                if (in_str) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (c == '\\') {
+                        escaped = true;
+                    } else if (c == '"') {
+                        in_str = false;
+                    }
+                    idx += 1;
+                    continue;
+                }
+                if (c == ';') break;
+                if (c == '"') {
+                    in_str = true;
+                    idx += 1;
+                    continue;
+                }
+                if (idx + word.len <= line.len and std.mem.eql(u8, line[idx .. idx + word.len], word)) {
+                    const before_ok = idx == 0 or !isWordChar(line[idx - 1]);
+                    const after_ok = idx + word.len >= line.len or !isWordChar(line[idx + word.len]);
+                    if (before_ok and after_ok) {
+                        if (!first) try edits.appendSlice(self.allocator, ",");
+                        first = false;
+                        var buf: [512]u8 = undefined;
+                        var esc_buf: [256]u8 = undefined;
+                        const escaped_new = escapeJson(new_name, &esc_buf);
+                        const item = std.fmt.bufPrint(&buf,
+                            \\{{"range": {{"start": {{"line": {d}, "character": {d}}}, "end": {{"line": {d}, "character": {d}}}}}, "newText": "{s}"}}
+                        , .{ ln, idx, ln, idx + word.len, escaped_new }) catch {
+                            idx += word.len;
+                            continue;
+                        };
+                        try edits.appendSlice(self.allocator, item);
+                        idx += word.len;
+                        continue;
+                    }
+                }
+                idx += 1;
             }
         }
         try edits.appendSlice(self.allocator, "]");
@@ -390,6 +424,7 @@ const Server = struct {
         var depth: i32 = 0;
         var i = offset;
         var head: []const u8 = "";
+        var head_end: usize = offset;
         while (i > 0) {
             i -= 1;
             const c = doc.content[i];
@@ -400,12 +435,50 @@ const Server = struct {
                     const start = j;
                     while (j < doc.content.len and isWordChar(doc.content[j])) j += 1;
                     head = doc.content[start..j];
+                    head_end = j;
                     break;
                 }
                 depth -= 1;
             }
         }
         if (head.len == 0) return try self.makeResponse(id, "null");
+
+        // Count top-level argument separators between head_end and offset
+        var active_param: usize = 0;
+        var p_depth: i32 = 0;
+        var p_in_str = false;
+        var p_escaped = false;
+        var in_arg = false;
+        var k = head_end;
+        while (k < offset) : (k += 1) {
+            const c = doc.content[k];
+            if (p_in_str) {
+                if (p_escaped) {
+                    p_escaped = false;
+                } else if (c == '\\') {
+                    p_escaped = true;
+                } else if (c == '"') {
+                    p_in_str = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                p_in_str = true;
+                if (p_depth == 0 and !in_arg) in_arg = true;
+            } else if (c == '(') {
+                if (p_depth == 0 and !in_arg) in_arg = true;
+                p_depth += 1;
+            } else if (c == ')') {
+                if (p_depth > 0) p_depth -= 1;
+            } else if (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
+                if (p_depth == 0 and in_arg) {
+                    active_param += 1;
+                    in_arg = false;
+                }
+            } else if (p_depth == 0 and !in_arg) {
+                in_arg = true;
+            }
+        }
 
         const sig = builtin_docs.getSignature(head) orelse return try self.makeResponse(id, "null");
         const doc_md = builtin_docs.getDocumentation(head) orelse "";
@@ -415,8 +488,8 @@ const Server = struct {
         const escaped_doc = escapeJson(doc_md, &doc_buf);
         var buf: [4096]u8 = undefined;
         const result = std.fmt.bufPrint(&buf,
-            \\{{"signatures": [{{"label": "{s}", "documentation": {{"kind": "markdown", "value": "{s}"}}}}], "activeSignature": 0, "activeParameter": 0}}
-        , .{ escaped_sig, escaped_doc }) catch return try self.makeResponse(id, "null");
+            \\{{"signatures": [{{"label": "{s}", "documentation": {{"kind": "markdown", "value": "{s}"}}}}], "activeSignature": 0, "activeParameter": {d}}}
+        , .{ escaped_sig, escaped_doc, active_param }) catch return try self.makeResponse(id, "null");
         return try self.makeResponse(id, result);
     }
 
@@ -484,14 +557,36 @@ const Server = struct {
     }
 
     fn handleCompletion(self: *Server, id: ?std.json.Value, params: ?std.json.Value) ![]const u8 {
-        _ = params;
-
-        // Return all builtin completions
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(self.allocator);
 
         try buf.appendSlice(self.allocator, "[");
         var first = true;
+
+        // Include user-defined symbols from the current document
+        if (params) |p| {
+            if (p.object.get("textDocument")) |td| {
+                if (td.object.get("uri")) |uri_val| {
+                    if (self.documents.get(uri_val.string)) |doc| {
+                        var defs = try findDefinitions(doc.content, self.allocator);
+                        defer defs.deinit(self.allocator);
+                        for (defs.items) |entry| {
+                            if (!first) try buf.appendSlice(self.allocator, ",");
+                            first = false;
+                            var name_buf: [256]u8 = undefined;
+                            const escaped_name = escapeJson(entry.name, &name_buf);
+                            var item_buf: [512]u8 = undefined;
+                            const item = std.fmt.bufPrint(&item_buf,
+                                \\{{"label": "{s}", "kind": 6, "detail": "defined in file"}}
+                            , .{escaped_name}) catch continue;
+                            try buf.appendSlice(self.allocator, item);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Return all builtin completions
         for (@import("docs.zig").docs) |entry| {
             if (!first) try buf.appendSlice(self.allocator, ",");
             first = false;
@@ -519,16 +614,44 @@ const Server = struct {
 
         try diagnostics.appendSlice(self.allocator, "[");
 
-        // Check for unbalanced parentheses
+        // Check for unbalanced parentheses and unterminated strings (ignoring comments and strings)
         var depth: i32 = 0;
         var line: usize = 0;
         var col: usize = 0;
         var error_line: usize = 0;
         var error_col: usize = 0;
         var has_error = false;
+        var in_str = false;
+        var escaped = false;
+        var in_comment = false;
 
         for (content) |c| {
-            if (c == '(') {
+            if (c == '\n') {
+                in_comment = false;
+                line += 1;
+                col = 0;
+                continue;
+            }
+            if (in_comment) {
+                col += 1;
+                continue;
+            }
+            if (in_str) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    in_str = false;
+                }
+                col += 1;
+                continue;
+            }
+            if (c == ';') {
+                in_comment = true;
+            } else if (c == '"') {
+                in_str = true;
+            } else if (c == '(') {
                 depth += 1;
             } else if (c == ')') {
                 depth -= 1;
@@ -537,15 +660,17 @@ const Server = struct {
                     error_line = line;
                     error_col = col;
                 }
-            } else if (c == '\n') {
-                line += 1;
-                col = 0;
-                continue;
             }
             col += 1;
         }
 
-        if (has_error) {
+        if (in_str and !has_error) {
+            var buf: [512]u8 = undefined;
+            const diag = std.fmt.bufPrint(&buf,
+                \\{{"range": {{"start": {{"line": {d}, "character": 0}}, "end": {{"line": {d}, "character": {d}}}}}, "severity": 1, "source": "lispium", "message": "Unterminated string literal"}}
+            , .{ line, line, col }) catch "";
+            try diagnostics.appendSlice(self.allocator, diag);
+        } else if (has_error) {
             var buf: [512]u8 = undefined;
             const diag = std.fmt.bufPrint(&buf,
                 \\{{"range": {{"start": {{"line": {d}, "character": {d}}}, "end": {{"line": {d}, "character": {d}}}}}, "severity": 1, "message": "Unmatched closing parenthesis"}}

@@ -3679,6 +3679,20 @@ pub fn builtin_assume(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr 
     return result;
 }
 
+pub fn builtin_unassume(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
+    // (unassume x) / (forget x) - removes assumptions for symbol x
+    if (args.items.len != 1) return BuiltinError.InvalidArgument;
+    if (args.items[0].* != .symbol and args.items[0].* != .owned_symbol) return BuiltinError.InvalidArgument;
+    const sym_name = if (args.items[0].* == .symbol) args.items[0].symbol else args.items[0].owned_symbol;
+    const removed = if (env.assumptions.fetchRemove(sym_name)) |kv| blk: {
+        env.allocator.free(kv.key);
+        break :blk true;
+    } else false;
+    const result = env.allocator.create(Expr) catch return BuiltinError.OutOfMemory;
+    result.* = .{ .number = if (removed) 1 else 0 };
+    return result;
+}
+
 pub fn builtin_is(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
     // (is? x positive) - returns 1 if x is assumed positive, 0 otherwise
     if (args.items.len != 2) return BuiltinError.InvalidArgument;
@@ -5336,8 +5350,8 @@ pub fn builtin_arg(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
 }
 
 pub fn builtin_limit(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
-    // (limit expr var point) - computes limit of expr as var -> point
-    if (args.items.len != 3) return BuiltinError.InvalidArgument;
+    // (limit expr var point) or (limit expr var point 'left|'right)
+    if (args.items.len != 3 and args.items.len != 4) return BuiltinError.InvalidArgument;
     if (args.items[1].* != .symbol) return BuiltinError.InvalidArgument;
 
     // Resolve symbolic points like (/ pi 2) or inf numerically
@@ -5348,7 +5362,27 @@ pub fn builtin_limit(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
     }
     if (point_expr.* != .number) return BuiltinError.InvalidArgument;
 
-    return symbolic.limit(args.items[0], args.items[1].symbol, point_expr.number, env.allocator) catch return BuiltinError.OutOfMemory;
+    var dir: symbolic.LimitDir = .both;
+    if (args.items.len == 4) {
+        const dname: ?[]const u8 = switch (args.items[3].*) {
+            .symbol, .owned_symbol => |s| s,
+            .string => |s| s,
+            else => null,
+        };
+        if (dname) |d| {
+            if (std.mem.eql(u8, d, "left") or std.mem.eql(u8, d, "-") or std.mem.eql(u8, d, "from-left")) {
+                dir = .left;
+            } else if (std.mem.eql(u8, d, "right") or std.mem.eql(u8, d, "+") or std.mem.eql(u8, d, "from-right")) {
+                dir = .right;
+            } else {
+                return BuiltinError.InvalidArgument;
+            }
+        } else {
+            return BuiltinError.InvalidArgument;
+        }
+    }
+
+    return symbolic.limitDirectional(args.items[0], args.items[1].symbol, point_expr.number, dir, env.allocator) catch return BuiltinError.OutOfMemory;
 }
 
 pub fn builtin_rule(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
@@ -10055,6 +10089,119 @@ pub fn builtin_cdr(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
         result_list.append(allocator, copy) catch return BuiltinError.OutOfMemory;
     }
 
+    const result = allocator.create(Expr) catch return BuiltinError.OutOfMemory;
+    result.* = .{ .list = result_list };
+    return result;
+}
+
+fn listDataSlice(expr: *const Expr) BuiltinError![]const *Expr {
+    if (expr.* != .list) return BuiltinError.InvalidArgument;
+    const items = expr.list.items;
+    if (items.len > 0 and items[0].* == .symbol and
+        (std.mem.eql(u8, items[0].symbol, "list") or
+        std.mem.eql(u8, items[0].symbol, "vector") or
+        std.mem.eql(u8, items[0].symbol, "cf")))
+    {
+        return items[1..];
+    }
+    return items;
+}
+
+fn makeListWithTag(allocator: std.mem.Allocator, tagged: bool, elems: []const *Expr) BuiltinError!*Expr {
+    var result_list: std.ArrayList(*Expr) = .empty;
+    errdefer {
+        for (result_list.items) |it| {
+            it.deinit(allocator);
+            allocator.destroy(it);
+        }
+        result_list.deinit(allocator);
+    }
+    if (tagged) {
+        const head = allocator.create(Expr) catch return BuiltinError.OutOfMemory;
+        head.* = .{ .symbol = "list" };
+        result_list.append(allocator, head) catch return BuiltinError.OutOfMemory;
+    }
+    for (elems) |item| {
+        const copy = symbolic.copyExpr(item, allocator) catch return BuiltinError.OutOfMemory;
+        result_list.append(allocator, copy) catch return BuiltinError.OutOfMemory;
+    }
+    const result = allocator.create(Expr) catch return BuiltinError.OutOfMemory;
+    result.* = .{ .list = result_list };
+    return result;
+}
+
+pub fn builtin_last(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
+    if (args.items.len != 1) return BuiltinError.InvalidArgument;
+    const data = try listDataSlice(args.items[0]);
+    if (data.len == 0) return BuiltinError.InvalidArgument;
+    return symbolic.copyExpr(data[data.len - 1], env.allocator) catch return BuiltinError.OutOfMemory;
+}
+
+pub fn builtin_take(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
+    if (args.items.len != 2) return BuiltinError.InvalidArgument;
+    const data = try listDataSlice(args.items[0]);
+    if (args.items[1].* != .number or args.items[1].number < 0) return BuiltinError.InvalidArgument;
+    const n: usize = @min(data.len, @as(usize, @intFromFloat(args.items[1].number)));
+    return makeListWithTag(env.allocator, isTaggedList(args.items[0], "list"), data[0..n]);
+}
+
+pub fn builtin_drop(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
+    if (args.items.len != 2) return BuiltinError.InvalidArgument;
+    const data = try listDataSlice(args.items[0]);
+    if (args.items[1].* != .number or args.items[1].number < 0) return BuiltinError.InvalidArgument;
+    const n: usize = @min(data.len, @as(usize, @intFromFloat(args.items[1].number)));
+    return makeListWithTag(env.allocator, isTaggedList(args.items[0], "list"), data[n..]);
+}
+
+pub fn builtin_zip(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
+    if (args.items.len != 2) return BuiltinError.InvalidArgument;
+    const a = try listDataSlice(args.items[0]);
+    const b = try listDataSlice(args.items[1]);
+    const n = @min(a.len, b.len);
+    const allocator = env.allocator;
+    var result_list: std.ArrayList(*Expr) = .empty;
+    errdefer {
+        for (result_list.items) |it| {
+            it.deinit(allocator);
+            allocator.destroy(it);
+        }
+        result_list.deinit(allocator);
+    }
+    if (isTaggedList(args.items[0], "list")) {
+        const head = allocator.create(Expr) catch return BuiltinError.OutOfMemory;
+        head.* = .{ .symbol = "list" };
+        result_list.append(allocator, head) catch return BuiltinError.OutOfMemory;
+    }
+    for (0..n) |i| {
+        const pair_elems = [_]*Expr{ a[i], b[i] };
+        const pair = try makeListWithTag(allocator, true, &pair_elems);
+        result_list.append(allocator, pair) catch return BuiltinError.OutOfMemory;
+    }
+    const result = allocator.create(Expr) catch return BuiltinError.OutOfMemory;
+    result.* = .{ .list = result_list };
+    return result;
+}
+
+pub fn builtin_repeat(args: std.ArrayList(*Expr), env: *Env) BuiltinError!*Expr {
+    if (args.items.len != 2) return BuiltinError.InvalidArgument;
+    if (args.items[1].* != .number or args.items[1].number < 0) return BuiltinError.InvalidArgument;
+    const n: usize = @intFromFloat(args.items[1].number);
+    const allocator = env.allocator;
+    var result_list: std.ArrayList(*Expr) = .empty;
+    errdefer {
+        for (result_list.items) |it| {
+            it.deinit(allocator);
+            allocator.destroy(it);
+        }
+        result_list.deinit(allocator);
+    }
+    const head = allocator.create(Expr) catch return BuiltinError.OutOfMemory;
+    head.* = .{ .symbol = "list" };
+    result_list.append(allocator, head) catch return BuiltinError.OutOfMemory;
+    for (0..n) |_| {
+        const copy = symbolic.copyExpr(args.items[0], allocator) catch return BuiltinError.OutOfMemory;
+        result_list.append(allocator, copy) catch return BuiltinError.OutOfMemory;
+    }
     const result = allocator.create(Expr) catch return BuiltinError.OutOfMemory;
     result.* = .{ .list = result_list };
     return result;

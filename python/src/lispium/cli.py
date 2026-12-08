@@ -59,9 +59,12 @@ def main():
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    # Make sure binary is executable on Unix
-    if platform.system() != "Windows":
-        os.chmod(binary_path, 0o755)
+    # Make sure binary is executable on Unix (ignore read-only system installs)
+    if platform.system() != "Windows" and not os.access(binary_path, os.X_OK):
+        try:
+            os.chmod(binary_path, 0o755)
+        except OSError:
+            pass
 
     # Run the binary with all provided arguments
     args = [str(binary_path)] + sys.argv[1:]

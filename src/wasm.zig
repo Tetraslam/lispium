@@ -2,7 +2,9 @@
 //!
 //! Exports a tiny C ABI:
 //!   lispium_alloc(len)        -> pointer for the host to write input into
+//!   lispium_free(ptr, len)    -> frees a buffer allocated by lispium_alloc
 //!   lispium_eval(ptr, len)    -> pointer to a NUL-terminated result string
+//!   lispium_format(ptr, len)  -> pointer to a NUL-terminated formatted source string
 //!   lispium_reset()           -> fresh environment (clears definitions)
 //!
 //! The environment persists between calls so (define ...) works like a REPL
@@ -15,6 +17,7 @@ const evaluator = @import("evaluator.zig");
 const Tokenizer = @import("tokenizer.zig").Tokenizer;
 const Parser = @import("parser.zig").Parser;
 const builtins = @import("builtins.zig");
+const formatter = @import("formatter.zig");
 
 const allocator = std.heap.wasm_allocator;
 
@@ -32,6 +35,22 @@ fn getEnv() !*Env {
 export fn lispium_alloc(len: usize) ?[*]u8 {
     const buf = allocator.alloc(u8, len) catch return null;
     return buf.ptr;
+}
+
+export fn lispium_free(ptr: [*]u8, len: usize) void {
+    allocator.free(ptr[0..len]);
+}
+
+export fn lispium_format(ptr: [*]const u8, len: usize) [*:0]const u8 {
+    if (result_buf) |old| {
+        allocator.free(old);
+        result_buf = null;
+    }
+    const formatted = formatter.format(allocator, ptr[0..len]) catch return "error: format failed";
+    defer allocator.free(formatted);
+    const z = allocator.dupeZ(u8, formatted) catch return "error: out of memory";
+    result_buf = z;
+    return z.ptr;
 }
 
 export fn lispium_reset() void {
@@ -78,10 +97,20 @@ fn evalToString(source: []const u8) ![:0]const u8 {
     var lines = std.mem.splitScalar(u8, stable, '\n');
     while (lines.next()) |line| {
         var in_str = false;
+        var escaped = false;
         var end: usize = line.len;
         for (line, 0..) |c, i| {
-            if (c == '"') in_str = !in_str;
-            if (c == ';' and !in_str) {
+            if (in_str) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    in_str = false;
+                }
+            } else if (c == '"') {
+                in_str = true;
+            } else if (c == ';') {
                 end = i;
                 break;
             }
@@ -124,8 +153,10 @@ fn evalToString(source: []const u8) ![:0]const u8 {
                 allocator.destroy(expr);
             }
 
+            builtins.clearErrorMessage();
             const result = evaluator.eval(expr, e) catch |err| {
-                const msg = switch (err) {
+                const user_msg = builtins.takeErrorMessage();
+                const msg = if (user_msg.len > 0) user_msg else switch (err) {
                     error.UnsupportedOperator => "error: unsupported operator",
                     error.InvalidArgument => "error: invalid argument(s)",
                     error.KeyNotFound => "error: unknown function or variable",
@@ -143,6 +174,17 @@ fn evalToString(source: []const u8) ![:0]const u8 {
                     try out.writer.print("{s} (in '{s}')\n", .{ msg, ctx });
                 } else {
                     try out.writer.print("{s}\n", .{msg});
+                }
+                const stack = evaluator.takeCallStack();
+                if (stack.len > 0) {
+                    try out.writer.writeAll("  call stack:");
+                    var idx: usize = stack.len;
+                    while (idx > 0) {
+                        idx -= 1;
+                        try out.writer.print(" {s}", .{stack[idx]});
+                        if (idx > 0) try out.writer.writeAll(" <-");
+                    }
+                    try out.writer.writeAll("\n");
                 }
                 continue;
             };

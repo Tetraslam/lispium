@@ -255,6 +255,8 @@ pub fn installBuiltins(env: *Env) !void {
 
     // Assumptions
     try env.putBuiltin("assume", builtins.builtin_assume);
+    try env.putBuiltin("unassume", builtins.builtin_unassume);
+    try env.putBuiltin("forget", builtins.builtin_unassume);
     try env.putBuiltin("is?", builtins.builtin_is);
 
     // Comparisons
@@ -305,6 +307,11 @@ pub fn installBuiltins(env: *Env) !void {
     // List operations
     try env.putBuiltin("car", builtins.builtin_car);
     try env.putBuiltin("cdr", builtins.builtin_cdr);
+    try env.putBuiltin("last", builtins.builtin_last);
+    try env.putBuiltin("take", builtins.builtin_take);
+    try env.putBuiltin("drop", builtins.builtin_drop);
+    try env.putBuiltin("zip", builtins.builtin_zip);
+    try env.putBuiltin("repeat", builtins.builtin_repeat);
     try env.putBuiltin("cons", builtins.builtin_cons);
     try env.putBuiltin("list", builtins.builtin_list_fn);
     try env.putBuiltin("length", builtins.builtin_length);

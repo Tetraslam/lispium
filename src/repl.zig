@@ -107,14 +107,45 @@ fn appendHistory(io: std.Io, path: []const u8, line: []const u8) void {
     _ = file.writePositional(io, &.{"\n"}, offset) catch return;
 }
 
-/// Echoes the input with a caret under the failing token (skipped for
-/// very long inputs, where a caret line stops being helpful).
+fn replComplete(ctx: ?*anyopaque, prefix: []const u8, out: *std.ArrayList([]const u8), allocator: std.mem.Allocator) void {
+    for (@import("docs.zig").docs) |entry| {
+        if (std.mem.startsWith(u8, entry.name, prefix)) {
+            out.append(allocator, entry.name) catch return;
+        }
+    }
+    if (ctx) |ptr| {
+        const env_ptr: *const Env = @ptrCast(@alignCast(ptr));
+        var it = env_ptr.variables.keyIterator();
+        while (it.next()) |key| {
+            if (std.mem.startsWith(u8, key.*, prefix)) {
+                var dup = false;
+                for (out.items) |existing| {
+                    if (std.mem.eql(u8, existing, key.*)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) out.append(allocator, key.*) catch return;
+            }
+        }
+    }
+}
+
+/// Echoes the failing line of input with a caret under the failing token.
 fn printCaret(stdout: anytype, input: []const u8, token: ?[]const u8) !void {
     const tok = token orelse return;
-    if (input.len > 200) return;
     const lc = parser_mod.tokenLineCol(input, tok) orelse return;
-    if (lc.line != 1) return; // REPL inputs are joined to a single line
-    try stdout.print("  {s}\n  ", .{input});
+    var lines = std.mem.splitScalar(u8, input, '\n');
+    var ln: usize = 1;
+    var target_line: []const u8 = input;
+    while (lines.next()) |l| : (ln += 1) {
+        if (ln == lc.line) {
+            target_line = l;
+            break;
+        }
+    }
+    if (target_line.len > 200) return;
+    try stdout.print("  {s}\n  ", .{target_line});
     var i: usize = 1;
     while (i < lc.col) : (i += 1) {
         try stdout.print(" ", .{});
@@ -258,6 +289,7 @@ pub fn runWithFile(allocator: std.mem.Allocator, io: std.Io, preload: ?[]const u
     const use_editor = lineedit.supported and
         (std.Io.File.stdin().isTty(io) catch false);
 
+    var pretty_mode = true;
     // Multi-line expression buffer
     var expr_buf: std.ArrayList(u8) = .empty;
     defer expr_buf.deinit(allocator);
@@ -297,7 +329,11 @@ pub fn runWithFile(allocator: std.mem.Allocator, io: std.Io, preload: ?[]const u
         defer if (edited_line) |l| allocator.free(l);
 
         const raw_line: []const u8 = if (use_editor) blk: {
-            const res = lineedit.readLine(allocator, io, stdout, prompt, session_inputs.items) catch {
+            const comp: lineedit.Completer = .{
+                .ctx = @ptrCast(&env),
+                .completeFn = replComplete,
+            };
+            const res = lineedit.readLineWithCompleter(allocator, io, stdout, prompt, session_inputs.items, comp) catch {
                 try stdout.print("\nGoodbye!\n", .{});
                 break;
             };
@@ -348,19 +384,58 @@ pub fn runWithFile(allocator: std.mem.Allocator, io: std.Io, preload: ?[]const u
 
         // Handle special commands (only on first line)
         if (expr_buf.items.len == 0) {
-            if (std.mem.eql(u8, line, "history")) {
+            if (std.mem.eql(u8, line, "history") or std.mem.eql(u8, line, ":history")) {
                 for (session_inputs.items, 1..) |input_line, num| {
                     try stdout.print("{d: >4}  {s}\n", .{ num, input_line });
                 }
                 continue;
             }
-            if (std.mem.eql(u8, line, "help")) {
+            if (std.mem.eql(u8, line, "help") or std.mem.eql(u8, line, ":help")) {
                 try stdout.print("{s}\n", .{help_text});
                 continue;
             }
-            if (std.mem.eql(u8, line, "quit") or std.mem.eql(u8, line, "exit")) {
+            if (std.mem.eql(u8, line, "quit") or std.mem.eql(u8, line, "exit") or
+                std.mem.eql(u8, line, ":quit") or std.mem.eql(u8, line, ":q"))
+            {
                 try stdout.print("Goodbye!\n", .{});
                 break;
+            }
+            if (std.mem.eql(u8, line, ":reset") or std.mem.eql(u8, line, ":clear")) {
+                env.deinit();
+                env = Env.init(allocator);
+                try registry.installBuiltins(&env);
+                env.out = stdout;
+                env.in = stdin;
+                env.io = io;
+                env.allow_net = true;
+                env.allow_exec = true;
+                try stdout.print("(environment reset)\n", .{});
+                continue;
+            }
+            if (std.mem.eql(u8, line, ":vars") or std.mem.eql(u8, line, ":env")) {
+                var it = env.variables.keyIterator();
+                var count: usize = 0;
+                while (it.next()) |key| {
+                    if (count > 0) try stdout.print("  ", .{});
+                    try stdout.print("{s}", .{key.*});
+                    count += 1;
+                }
+                if (count == 0) {
+                    try stdout.print("(no user variables defined)\n", .{});
+                } else {
+                    try stdout.print("\n", .{});
+                }
+                continue;
+            }
+            if (std.mem.eql(u8, line, ":raw")) {
+                pretty_mode = false;
+                try stdout.print("(output mode: raw S-expressions)\n", .{});
+                continue;
+            }
+            if (std.mem.eql(u8, line, ":pretty")) {
+                pretty_mode = true;
+                try stdout.print("(output mode: pretty)\n", .{});
+                continue;
             }
 
             // Handle ?function help queries
@@ -417,12 +492,22 @@ pub fn runWithFile(allocator: std.mem.Allocator, io: std.Io, preload: ?[]const u
             }
         }
 
-        // Strip trailing ';' comment (unless inside a string)
+        // Strip trailing ';' comment (unless inside a string, respecting \" escapes)
         var code_end: usize = line.len;
         var in_str = false;
+        var escaped = false;
         for (line, 0..) |c, i| {
-            if (c == '"') in_str = !in_str;
-            if (c == ';' and !in_str) {
+            if (in_str) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    in_str = false;
+                }
+            } else if (c == '"') {
+                in_str = true;
+            } else if (c == ';') {
                 code_end = i;
                 break;
             }
@@ -449,9 +534,9 @@ pub fn runWithFile(allocator: std.mem.Allocator, io: std.Io, preload: ?[]const u
             } else |_| {}
         }
 
-        // Append line to expression buffer
+        // Append line to expression buffer (preserve newline for error line/col tracking)
         if (expr_buf.items.len > 0) {
-            try expr_buf.append(allocator, ' ');
+            try expr_buf.append(allocator, '\n');
         }
         try expr_buf.appendSlice(allocator, code);
 
@@ -573,11 +658,15 @@ pub fn runWithFile(allocator: std.mem.Allocator, io: std.Io, preload: ?[]const u
                 continue :repl_loop;
             };
 
-            printExpr(result, stdout) catch |err| {
-                try stdout.print("Display error: {}\n", .{err});
-                expr_buf.clearRetainingCapacity();
-                continue :repl_loop;
-            };
+            if (pretty_mode) {
+                printExpr(result, stdout) catch |err| {
+                    try stdout.print("Display error: {}\n", .{err});
+                    expr_buf.clearRetainingCapacity();
+                    continue :repl_loop;
+                };
+            } else {
+                builtins.writeExprPlain(result, stdout);
+            }
             try stdout.print("\n", .{});
 
             // Bind _ to the last result for quick reuse
@@ -803,7 +892,7 @@ fn printExprPretty(expr: *const Expr, writer: anytype, is_top: bool) PrintError!
             // Prime factorization: (factors (2 2) (3 1)) -> 2^2 · 3
             if (op != null and std.mem.eql(u8, op.?, "factors") and lst.items.len > 1) {
                 for (lst.items[1..], 0..) |pair, i| {
-                    if (i > 0) try writer.print(" Â· ", .{}); // ·
+                    if (i > 0) try writer.print(" \xc2\xb7 ", .{}); // ·
                     if (pair.* == .list and pair.list.items.len == 2) {
                         try printExprPretty(pair.list.items[0], writer, false);
                         if (pair.list.items[1].* == .number and pair.list.items[1].number != 1) {
@@ -898,11 +987,11 @@ fn printExprPretty(expr: *const Expr, writer: anytype, is_top: bool) PrintError!
                 return;
             }
 
-            // Power printing: (^ x 0.5) as âx, superscripts for 2/3,
-            // parenthesized bases when the base is compound (avoids xÂ²^0.5)
+            // Power printing: (^ x 0.5) as √x, superscripts for 2/3,
+            // parenthesized bases when the base is compound (avoids x²^0.5)
             if (op != null and std.mem.eql(u8, op.?, "^") and lst.items.len == 3) {
                 if (lst.items[2].* == .number and lst.items[2].number == 0.5) {
-                    try writer.print("â(", .{}); // â
+                    try writer.print("\xe2\x88\x9a(", .{}); // √
                     try printExprPretty(lst.items[1], writer, false);
                     try writer.print(")", .{});
                     return;
@@ -914,10 +1003,10 @@ fn printExprPretty(expr: *const Expr, writer: anytype, is_top: bool) PrintError!
                 if (lst.items[2].* == .number) {
                     const exp = lst.items[2].number;
                     if (exp == 2) {
-                        try writer.print("Â²", .{}); // Â²
+                        try writer.print("\xc2\xb2", .{}); // ²
                         return;
                     } else if (exp == 3) {
-                        try writer.print("Â³", .{}); // Â³
+                        try writer.print("\xc2\xb3", .{}); // ³
                         return;
                     }
                 }
@@ -940,7 +1029,7 @@ fn printExprPretty(expr: *const Expr, writer: anytype, is_top: bool) PrintError!
             {
                 const op_char = op.?;
                 const op_sym = if (std.mem.eql(u8, op_char, "*"))
-                    "Â·" // Â·
+                    "\xc2\xb7" // ·
                 else if (std.mem.eql(u8, op_char, "/"))
                     "/"
                 else

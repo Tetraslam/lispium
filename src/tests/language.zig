@@ -239,4 +239,41 @@ test "multi-expression bodies" {
     var env = try h.setupEnv(allocator);
     defer env.deinit();
     try expectEval(allocator, &env, "((lambda (x) (+ x 1) (* x 10)) 5)", "50");
+    try expectEval(allocator, &env, "(let ((x 2)) (+ x 1) (* x 5))", "10");
+    try expectEval(allocator, &env, "(let* ((x 2) (y (+ x 3))) (+ x 1) (* y 4))", "20");
+    try expectEval(allocator, &env, "(letrec ((f (lambda (n) (if (= n 0) 1 (* n (f (- n 1))))))) (f 3) (f 5))", "120");
+}
+
+test "unquote-splicing and try error handler" {
+    const allocator = testing.allocator;
+    var env = try h.setupEnv(allocator);
+    defer env.deinit();
+    try expectEval(allocator, &env, "(let ((xs (list 2 3))) `(1 ,@xs 4))", "(1 2 3 4)");
+    try expectEval(allocator, &env, "(try (/ 1 0) (lambda (err) (concat \"caught:\" err)))", "\"caught:InvalidArgument\"");
+    try expectEval(allocator, &env, "(try (/ 1 0) 42)", "42");
+}
+
+test "CAS additions and native list ops" {
+    const allocator = testing.allocator;
+    var env = try h.setupEnv(allocator);
+    defer env.deinit();
+    // unassume / forget
+    try expectEval(allocator, &env, "(assume x positive)", "(assumed x positive)");
+    try expectEval(allocator, &env, "(is? x positive)", "1");
+    try expectEval(allocator, &env, "(forget x)", "1");
+    try expectEval(allocator, &env, "(is? x positive)", "0");
+    // directional limit on jump discontinuity
+    try expectEval(allocator, &env, "(limit (/ (abs x) x) x 0 'right)", "1");
+    try expectEval(allocator, &env, "(limit (/ (abs x) x) x 0 'left)", "-1");
+    // hyperbolic / abs / sqrt simplification
+    try expectEval(allocator, &env, "(simplify '(sinh 0))", "0");
+    try expectEval(allocator, &env, "(simplify '(cosh 0))", "1");
+    try expectEval(allocator, &env, "(simplify '(abs -7))", "7");
+    try expectEval(allocator, &env, "(simplify '(sqrt 9))", "3");
+    // native O(n) list ops + prelude additions
+    try expectEval(allocator, &env, "(last (list 10 20 30))", "30");
+    try expectEval(allocator, &env, "(drop (list 1 2 3 4) 2)", "(list 3 4)");
+    try expectEval(allocator, &env, "(unique (list 1 2 1 3 2))", "(list 1 2 3)");
+    try expectEval(allocator, &env, "((partial + 10) 5)", "15");
+    try expectEval(allocator, &env, "((flip -) 3 10)", "7");
 }
