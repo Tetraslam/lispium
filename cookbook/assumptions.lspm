@@ -33,6 +33,11 @@
 (is? n integer)  ; => true
 (is? n real)  ; => true (integers are real)
 
+; Removing Assumptions
+; --------------------
+(forget x)  ; alias: (unassume x)
+(is? x positive)  ; => false
+
 ; Assumptions in Simplification
 ; -----------------------------
 ; Assumptions can guide simplification rules

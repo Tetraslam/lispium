@@ -25,6 +25,11 @@
 '(+ 1 2)  ; => (+ 1 2) (data, not evaluated)
 (car '(a b c))  ; => a
 `(+ 1 ,(* 2 3))  ; => (+ 1 6) (template with unquote)
+(let ((xs (list 2 3))) `(1 ,@xs 4))  ; => (1 2 3 4) (unquote-splicing)
+
+; Local bindings (let* with implicit begin)
+; -----------------------------------------
+(let* ((x 2) (y (+ x 3))) (+ x 1) (* x y))  ; => 10
 
 ; Sequencing and conditionals
 ; ---------------------------
@@ -51,6 +56,8 @@
 ; Error handling
 ; --------------
 (try (/ 1 0) "recovered")  ; => "recovered"
+(try (/ 1 0)
+  (lambda (err) (concat "caught: " err)))  ; => "caught: InvalidArgument"
 (assert (= (+ 1 1) 2) "math still works")
 
 ; Macros: code that writes code

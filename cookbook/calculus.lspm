@@ -45,3 +45,5 @@
 ; Limits
 ; ------
 (limit (/ (sin x) x) x 0)  ; => 1 (L'Hôpital's rule)
+(limit (/ (abs x) x) x 0 'right)  ; => 1 (right-hand limit)
+(limit (/ (abs x) x) x 0 'left)  ; => -1 (left-hand limit)
