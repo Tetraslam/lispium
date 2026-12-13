@@ -215,6 +215,8 @@ pub const docs = [_]Doc{
     .{ .name = "polydiv", .signature = "(polydiv (coeffs ...) (coeffs ...) var)", .summary = "Polynomial division (coefficient lists)" },
     .{ .name = "polygcd", .signature = "(polygcd p1 p2)", .summary = "Polynomial GCD" },
     .{ .name = "polylcm", .signature = "(polylcm p1 p2)", .summary = "Polynomial LCM" },
+    .{ .name = "groebner", .signature = "(groebner (list f ...) (list x y ...) [order])", .summary = "Reduced Gröbner basis over Q via Buchberger; order is lex (default), grlex, or grevlex. Lex bases triangularize systems; (list 1) means no solutions", .example = "(groebner (list (+ (^ x 2) (^ y 2) -1) (- x y)) (list x y)) => (list (x - y) (y² - 1/2))" },
+    .{ .name = "polyreduce", .signature = "(polyreduce f (list g ...) (list x y ...) [order])", .summary = "Remainder of multivariate division of f by the g's; 0 against a Gröbner basis means f is in the ideal", .example = "(polyreduce (- (^ x 3) (^ y 3)) (list (- x y)) (list x y)) => 0" },
     .{ .name = "roots", .signature = "(roots expr var)", .summary = "Find polynomial roots" },
     .{ .name = "discriminant", .signature = "(discriminant expr var)", .summary = "Discriminant" },
     .{ .name = "assume", .signature = "(assume var property)", .summary = "Set assumption" },

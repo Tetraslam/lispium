@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Gröbner bases**: `(groebner (list f ...) (list x y ...) [order])` computes the reduced Gröbner basis of a polynomial ideal over Q with Buchberger's algorithm (lex, grlex, grevlex). Lex bases triangularize polynomial systems, eliminate variables (implicitization), and return `(list 1)` for inconsistent systems. Exact i128 rational arithmetic; overflow is an error, never rounded.
+- **Multivariate division**: `(polyreduce f (list g ...) (list x y ...) [order])` returns the remainder (normal form); against a Gröbner basis it decides ideal membership.
+- **REPL printing**: sum terms with negative coefficients print as `x - 3·y` / `y² - 1/2` instead of `x + (-3 · y)`.
+
 ## [0.17.0] - 2026-07-15
 
 ### Added

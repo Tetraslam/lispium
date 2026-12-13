@@ -589,7 +589,7 @@ return result;
 | `min` | `(min x1 x2 ...)` | Minimum |
 | `max` | `(max x1 x2 ...)` | Maximum |
 
-### Polynomial Operations (6 functions)
+### Polynomial Operations (8 functions)
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
@@ -599,6 +599,19 @@ return result;
 | `polylcm` | `(polylcm p1 p2)` | Polynomial LCM |
 | `roots` | `(roots expr var)` | Find polynomial roots |
 | `discriminant` | `(discriminant expr var)` | Discriminant |
+| `groebner` | `(groebner (list f ...) (list x y ...) [order])` | Reduced Gröbner basis over Q (Buchberger); order is `lex` (default), `grlex`, or `grevlex` |
+| `polyreduce` | `(polyreduce f (list g ...) (list x y ...) [order])` | Remainder of multivariate division of f by the g's (normal form) |
+
+`groebner` and `polyreduce` (src/groebner.zig) take ordinary symbolic
+polynomials built from `+ - * ^` and exact integer/rational coefficients
+(floats and symbols outside the variable list are errors). The variable
+list ranks the variables (x > y > ...). Arithmetic is exact over i128
+rationals and reports overflow instead of rounding. The basis is reduced
+and monic, listed by descending leading monomial, so it is canonical:
+`(list 1)` means the system has no solutions, and with `lex` the last
+element is univariate in the last variable (elimination). Ideal
+membership: f is in the ideal iff
+`(polyreduce f (groebner G vars) vars)` is 0.
 
 ### Quaternions (8 functions)
 

@@ -789,6 +789,59 @@ fn writeEscapedString(writer: anytype, s: []const u8) !void {
     try writer.print("\"", .{});
 }
 
+/// The value of a negative numeric coefficient (number or exact rational),
+/// or null when the expression is not one.
+fn negativeCoeff(e: *const Expr) ?struct { p: f64, q: f64 } {
+    if (e.* == .number and e.number < 0) return .{ .p = e.number, .q = 1 };
+    if (e.* == .list and e.list.items.len == 3 and e.list.items[0].* == .symbol and
+        std.mem.eql(u8, e.list.items[0].symbol, "rational") and
+        e.list.items[1].* == .number and e.list.items[2].* == .number and e.list.items[1].number < 0)
+    {
+        return .{ .p = e.list.items[1].number, .q = e.list.items[2].number };
+    }
+    return null;
+}
+
+/// Inside a sum, prints " - |term|" for a term with a negative numeric
+/// coefficient (-3, -1/2, (* -2 x y)). Returns false (printing nothing)
+/// for any other term.
+fn printNegatedTerm(item: *const Expr, writer: anytype) PrintError!bool {
+    if (negativeCoeff(item)) |c| {
+        try writer.print(" - ", .{});
+        try printNum(-c.p, writer);
+        if (c.q != 1) {
+            try writer.print("/", .{});
+            try printNum(c.q, writer);
+        }
+        return true;
+    }
+    if (item.* != .list or item.list.items.len < 3) return false;
+    const lst = item.list.items;
+    if (lst[0].* != .symbol or !std.mem.eql(u8, lst[0].symbol, "*")) return false;
+    const c = negativeCoeff(lst[1]) orelse return false;
+    const rest = lst[2..];
+    const unit = c.p == -1 and c.q == 1;
+    try writer.print(" - ", .{});
+    if (unit and rest.len == 1) {
+        try printExprPretty(rest[0], writer, false);
+        return true;
+    }
+    try writer.print("(", .{});
+    if (!unit) {
+        try printNum(-c.p, writer);
+        if (c.q != 1) {
+            try writer.print("/", .{});
+            try printNum(c.q, writer);
+        }
+    }
+    for (rest, 0..) |f, i| {
+        if (i > 0 or !unit) try writer.print(" \xc2\xb7 ", .{});
+        try printExprPretty(f, writer, false);
+    }
+    try writer.print(")", .{});
+    return true;
+}
+
 fn printExprPretty(expr: *const Expr, writer: anytype, is_top: bool) PrintError!void {
     // Validate entire expression tree first
     if (is_top) {
@@ -1045,6 +1098,9 @@ fn printExprPretty(expr: *const Expr, writer: anytype, is_top: bool) PrintError!
                 if (!is_top) try writer.print("(", .{});
                 for (lst.items[1..], 0..) |item, i| {
                     if (i > 0) {
+                        // Sums: a term with a negative coefficient prints as
+                        // "a - 3·y" rather than "a + (-3 · y)"
+                        if (std.mem.eql(u8, op_char, "+") and try printNegatedTerm(item, writer)) continue;
                         try writer.print(" {s} ", .{op_sym});
                     }
                     try printExprPretty(item, writer, false);

@@ -43,7 +43,7 @@ ad - bc
 ## Highlights
 
 - **Calculus** — derivatives, integrals, Taylor series, limits, ODEs, Laplace transforms
-- **Algebra** — equation solving through quartics, factoring, partial fractions, rewrite rules
+- **Algebra** — equation solving through quartics, factoring, partial fractions, Gröbner bases, rewrite rules
 - **Linear algebra** — symbolic matrices, determinants, eigenvalues, LU decomposition
 - **Exact arithmetic** — rationals (`1/3`), arbitrary-precision integers, complex numbers, units with dimensional analysis
 - **A real Lisp** — closures, macros, tail calls, strings, quote/quasiquote, error handling
@@ -62,7 +62,7 @@ The [cookbook](cookbook/) has runnable snippets for every area, and [examples/](
 
 ```bash
 zig build run -- repl   # build and run
-zig build test          # 558 tests, 0 leaks
+zig build test          # 598 tests, 0 leaks
 ```
 
 [CLAUDE.md](CLAUDE.md) documents every builtin and the architecture.

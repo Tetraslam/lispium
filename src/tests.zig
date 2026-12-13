@@ -38,6 +38,7 @@ comptime {
     _ = @import("tests/interpolation.zig");
     _ = @import("tests/rootfinding.zig");
     _ = @import("tests/continued_fractions.zig");
+    _ = @import("tests/groebner.zig");
     _ = @import("tests/list_ops.zig");
     _ = @import("tests/memoization.zig");
     _ = @import("tests/plotting.zig");
