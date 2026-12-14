@@ -27,6 +27,7 @@
 ; Calculus:         diff integrate taylor limit dsolve
 ; Algebra:          simplify expand factor solve collect substitute evalf N
 ; Polynomials:      coeffs polydiv polygcd polylcm partial-fractions
+; groebner polyreduce
 ; Interpolation:    lagrange newton-interp
 ; Root Finding:     newton-raphson bisection
 ; Linear Algebra:   vector dot cross norm matrix det transpose trace

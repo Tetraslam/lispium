@@ -45,6 +45,7 @@ fn classify(name: []const u8, summary: []const u8) []const u8 {
         std.mem.eql(u8, name, "subst") or std.mem.eql(u8, name, "rewrite") or
         std.mem.eql(u8, name, "rule") or std.mem.eql(u8, name, "assume") or
         std.mem.eql(u8, name, "poly-gcd") or std.mem.eql(u8, name, "poly-div") or
+        std.mem.eql(u8, name, "groebner") or std.mem.eql(u8, name, "polyreduce") or
         std.mem.eql(u8, name, "roots") or std.mem.eql(u8, name, "nsolve"))
         return "Algebra & CAS";
 

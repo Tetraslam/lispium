@@ -5,6 +5,7 @@ const Env = @import("environment.zig").Env;
 const builtins = @import("builtins.zig");
 const data = @import("data.zig");
 const ports = @import("ports.zig");
+const groebner = @import("groebner.zig");
 
 /// The prelude source, compiled into the binary. Evaluated into every
 /// environment after the native builtins; symbols reference this static
@@ -250,6 +251,8 @@ pub fn installBuiltins(env: *Env) !void {
     try env.putBuiltin("polydiv", builtins.builtin_polydiv);
     try env.putBuiltin("polygcd", builtins.builtin_polygcd);
     try env.putBuiltin("polylcm", builtins.builtin_polylcm);
+    try env.putBuiltin("groebner", groebner.builtin_groebner);
+    try env.putBuiltin("polyreduce", groebner.builtin_polyreduce);
     try env.putBuiltin("roots", builtins.builtin_roots);
     try env.putBuiltin("discriminant", builtins.builtin_discriminant);
 
